@@ -82,30 +82,10 @@ class _MainPageState extends State<MainPage> {
     NotificationService().pushTapped.addListener(_onPushTapped);
   }
 
-  void _onForegroundPush(RemoteMessage message) {
+  void _onForegroundPush(RemoteMessage _) {
+    // Foreground pushes only refresh the notifications tab badge/list —
+    // no in-app snackbar.
     _notifications.refreshSoon();
-    final notification = message.notification;
-    if (!mounted || notification == null) return;
-    final l10n = AppLocalizations.of(context)!;
-    final text = [notification.title, notification.body]
-        .whereType<String>()
-        .where((t) => t.isNotEmpty)
-        .join('\n');
-    if (text.isEmpty) return;
-    // Clear the floating nav (SafeArea + 16 padding + 56 bar) so the
-    // snackbar doesn't cover device panel actions underneath it.
-    final navClearance = MediaQuery.paddingOf(context).bottom + 16 + 56 + 8;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(text),
-        behavior: SnackBarBehavior.floating,
-        margin: EdgeInsets.fromLTRB(15, 5, 15, navClearance),
-        action: SnackBarAction(
-          label: l10n.view,
-          onPressed: () => _openAlert(PushTap.fromMessage(message).eventId),
-        ),
-      ),
-    );
   }
 
   /// Handles a tapped push. If the app was launched by the tap, this runs
@@ -453,6 +433,7 @@ class _MainPageState extends State<MainPage> {
             activeCount: _positions.length,
             wsConnected: _wsConnected,
             wsLastMessage: _socketService.lastMessageTime,
+            onOpenNotifications: () => _selectTab(_notificationsTab),
           ),
       ],
     );
