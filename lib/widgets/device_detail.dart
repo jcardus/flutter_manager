@@ -1,6 +1,7 @@
 import 'dart:developer' as dev;
 
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:manager/widgets/cameras_view.dart';
@@ -13,16 +14,29 @@ import 'dart:io' show Platform;
 import '../icons/icons.dart';
 import '../l10n/app_localizations.dart';
 import '../models/device.dart';
+import '../models/event.dart';
 import '../models/position.dart';
 import '../utils/device_colors.dart';
+import '../utils/event_display.dart';
 import '../services/api_service.dart';
 import 'common/handle_bar.dart';
 
 class DeviceDetail extends StatelessWidget {
   final Device device;
+
+  /// The device's latest (live) position.
   final Position? position;
   final VoidCallback? onClose;
   final VoidCallback? onShowRoute;
+
+  /// When set, the panel describes this alert instead of the live device:
+  /// [alertPosition] is shown (Street View, address, speed, time, directions)
+  /// and the live-device actions (Route, Share, Block) are hidden.
+  final Event? alert;
+  final Position? alertPosition;
+
+  /// Leaves alert mode and shows the live device again.
+  final VoidCallback? onShowCurrent;
 
   const DeviceDetail({
     super.key,
@@ -30,7 +44,15 @@ class DeviceDetail extends StatelessWidget {
     required this.position,
     required this.onClose,
     this.onShowRoute,
+    this.alert,
+    this.alertPosition,
+    this.onShowCurrent,
   });
+
+  bool get _isAlert => alert != null && alertPosition != null;
+
+  /// The position the panel describes: the alert's, or the live one.
+  Position? get _shownPosition => _isAlert ? alertPosition : position;
 
   IconData _getDeviceIcon() {
     switch (device.category?.toLowerCase()) {
@@ -55,8 +77,8 @@ class DeviceDetail extends StatelessWidget {
   Future<void> _openDirections(BuildContext context) async {
     if (position == null) return;
 
-    final lat = position!.latitude;
-    final lng = position!.longitude;
+    final lat = _shownPosition!.latitude;
+    final lng = _shownPosition!.longitude;
     final color = Theme.of(context).primaryColor;
 
     if (Platform.isIOS) {
@@ -206,14 +228,17 @@ class DeviceDetail extends StatelessWidget {
     }
   }
 
+  bool get _isBlocked => position?.attributes?['blocked'] == true;
+
   Future<void> _sendBlockCommand(BuildContext context) async {
     final l10n = AppLocalizations.of(context)!;
+    final isBlocked = _isBlocked;
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(l10n.blockCommandConfirmTitle),
-        content: Text(l10n.blockCommandConfirmMessage),
+        title: Text(isBlocked ? l10n.unblockCommandConfirmTitle : l10n.blockCommandConfirmTitle),
+        content: Text(isBlocked ? l10n.unblockCommandConfirmMessage : l10n.blockCommandConfirmMessage),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -221,7 +246,7 @@ class DeviceDetail extends StatelessWidget {
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(l10n.block),
+            child: Text(isBlocked ? l10n.unblock : l10n.block),
           ),
         ],
       ),
@@ -232,7 +257,7 @@ class DeviceDetail extends StatelessWidget {
     final canCheck = await auth.canCheckBiometrics || await auth.isDeviceSupported();
     if (canCheck) {
       final authenticated = await auth.authenticate(
-        localizedReason: 'Authenticate to send the block command',
+        localizedReason: 'Authenticate to send the ${isBlocked ? 'unblock' : 'block'} command',
         options: const AuthenticationOptions(biometricOnly: false),
       );
       if (!authenticated) return;
@@ -241,22 +266,27 @@ class DeviceDetail extends StatelessWidget {
     final apiService = ApiService();
 
     try {
-      final success = await apiService.sendCommand(device.id, 'engineStop');
+      final success = await apiService.sendCommand(
+        device.id,
+        isBlocked ? 'engineResume' : 'engineStop',
+      );
 
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(success ? l10n.blockCommandSent : l10n.blockCommandFailed),
+            content: Text(isBlocked
+                ? (success ? l10n.unblockCommandSent : l10n.unblockCommandFailed)
+                : (success ? l10n.blockCommandSent : l10n.blockCommandFailed)),
             duration: const Duration(seconds: 2),
           ),
         );
       }
     } catch (e) {
-      dev.log('Error sending block command: $e');
+      dev.log('Error sending ${isBlocked ? 'unblock' : 'block'} command: $e');
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(l10n.blockCommandFailed),
+            content: Text(isBlocked ? l10n.unblockCommandFailed : l10n.blockCommandFailed),
             duration: const Duration(seconds: 2),
           ),
         );
@@ -277,168 +307,220 @@ class DeviceDetail extends StatelessWidget {
     final l10n = AppLocalizations.of(context)!;
     final deviceColor = DeviceColors.getDeviceColor(device, position, context);
     final statusColor = DeviceColors.getStatusColor(device, context);
-    final pos = position;
+    final pos = _shownPosition;
     final cameraUrls = getCameraUrls(device);
-    final hasCameras = cameraUrls.isNotEmpty;
+    // A live camera feed says nothing about where the alert happened.
+    final hasCameras = cameraUrls.isNotEmpty && !_isAlert;
 
-    return
-      Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 15),
-          child: Column(
-              children: [
-                const HandleBar(),
-                if (hasCameras || pos != null) Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 0, vertical: 10),
-                    child: Column(children: [
-                      // Camera or Street View with Title Overlay
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          return ClipRRect(
-                            borderRadius: BorderRadius.circular(10),
-                            child: Stack(
+    return StreetViewAddressScope(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 15),
+        child: Column(
+          children: [
+            const HandleBar(),
+            if (hasCameras || pos != null) Container(
+              margin: const EdgeInsets.symmetric(horizontal: 0, vertical: 10),
+              child: Column(children: [
+              // Camera or Street View with Title Overlay
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  return ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Stack(
+                      children: [
+                        if (hasCameras)
+                          SizedBox(
+                            height: 200,
+                            width: constraints.maxWidth,
+                            child: CameraFeed(url: cameraUrls[0], label: device.name),
+                          )
+                        else
+                          StreetView(position: pos!),
+                        // Title overlay with gradient background
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.black.withValues(alpha: 0.7),
+                                  Colors.black.withValues(alpha: 0.3),
+                                  Colors.transparent,
+                                ],
+                              ),
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 16,
+                            ),
+                            child: Row(
                               children: [
-                                if (hasCameras)
-                                  SizedBox(
-                                    height: 200,
-                                    width: constraints.maxWidth,
-                                    child: CameraFeed(url: cameraUrls[0], label: device.name),
-                                  )
-                                else
-                                  StreetView(
-                                    position: pos!,
-                                    width: constraints.maxWidth,
+                                CircleAvatar(
+                                  radius: 24,
+                                  backgroundColor: deviceColor.withValues(alpha: 0.9),
+                                  child: Icon(
+                                    _getDeviceIcon(),
+                                    color: Colors.white,
+                                    size: 24,
                                   ),
-                                // Title overlay with gradient background
-                                Positioned(
-                                  top: 0,
-                                  left: 0,
-                                  right: 0,
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(
-                                        begin: Alignment.topCenter,
-                                        end: Alignment.bottomCenter,
-                                        colors: [
-                                          Colors.black.withValues(alpha: 0.7),
-                                          Colors.black.withValues(alpha: 0.3),
-                                          Colors.transparent,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        device.name,
+                                        style: textTheme.titleLarge?.copyWith(
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.white,
+                                          shadows: [
+                                            Shadow(
+                                              blurRadius: 8,
+                                              color: Colors.black.withValues(alpha: 0.5),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      if (_isAlert)
+                                        _AlertHeader(alert: alert!)
+                                      else
+                                      Row(
+                                        children: [
+                                          Icon(Icons.circle, size: 10, color: statusColor),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            device.status?.toUpperCase() ??
+                                                l10n.statusUnknown,
+                                            style: textTheme.bodyMedium?.copyWith(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.w600,
+                                              shadows: [
+                                                Shadow(
+                                                  blurRadius: 4,
+                                                  color: Colors.black.withValues(alpha: 0.5),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
                                         ],
                                       ),
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 16,
-                                      vertical: 16,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        CircleAvatar(
-                                          radius: 24,
-                                          backgroundColor: deviceColor.withValues(alpha: 0.9),
-                                          child: Icon(
-                                            _getDeviceIcon(),
-                                            color: Colors.white,
-                                            size: 24,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                device.name,
-                                                style: textTheme.titleLarge?.copyWith(
-                                                  fontWeight: FontWeight.bold,
-                                                  color: Colors.white,
-                                                  shadows: [
-                                                    Shadow(
-                                                      blurRadius: 8,
-                                                      color: Colors.black.withValues(alpha: 0.5),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                              const SizedBox(height: 4),
-                                              Row(
-                                                children: [
-                                                  Icon(Icons.circle, size: 10, color: statusColor),
-                                                  const SizedBox(width: 6),
-                                                  Text(
-                                                    device.status?.toUpperCase() ??
-                                                        l10n.statusUnknown,
-                                                    style: textTheme.bodyMedium?.copyWith(
-                                                      color: Colors.white,
-                                                      fontWeight: FontWeight.w600,
-                                                      shadows: [
-                                                        Shadow(
-                                                          blurRadius: 4,
-                                                          color: Colors.black.withValues(alpha: 0.5),
-                                                        ),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        IconButton(
-                                          icon: const Icon(Icons.close, color: Colors.white),
-                                          onPressed: onClose,
-                                        ),
-                                      ],
-                                    ),
+                                    ],
                                   ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.close, color: Colors.white),
+                                  onPressed: onClose,
                                 ),
                               ],
                             ),
-                          );
-                        },
-                      ),
-                      if (pos != null) ...[
-                        const SizedBox(height: 12),
-                        PositionDetail(pos: pos, device: device),
-                        const SizedBox(height: 16),
-                        // Action buttons
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _ActionButton(
-                                icon: Icons.directions,
-                                label: l10n.directions,
-                                onPressed: () => _openDirections(context),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: _ActionButton(
-                                icon: PlatformIcons.route,
-                                label: l10n.route,
-                                onPressed: () => _showRoute(context),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: _ActionButton(
-                                icon: Platform.isIOS ? Icons.ios_share : Icons.share,
-                                label: l10n.share,
-                                onPressed: () => _shareLocation(context),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: _ActionButton(
-                                icon: Icons.lock,
-                                label: l10n.block,
-                                onPressed: () => _sendBlockCommand(context),
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
-                        const SizedBox(height: 12),
                       ],
-                    ]))
-              ]));
+                    ),
+                  );
+                },
+              ),
+              if (pos != null) ...[
+              const SizedBox(height: 12),
+              PositionDetail(pos: pos, device: device),
+              const SizedBox(height: 16),
+              // Action buttons
+              Row(
+                children: [
+                  Expanded(
+                    child: _ActionButton(
+                      icon: Icons.directions,
+                      label: l10n.directions,
+                      onPressed: () => _openDirections(context),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  if (_isAlert) ...[
+                    Expanded(
+                      child: _ActionButton(
+                        icon: Icons.my_location,
+                        label: l10n.currentPosition,
+                        onPressed: () => onShowCurrent?.call(),
+                      ),
+                    ),
+                  ] else ...[
+                    Expanded(
+                      child: _ActionButton(
+                        icon: PlatformIcons.route,
+                        label: l10n.route,
+                        onPressed: () => _showRoute(context),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _ActionButton(
+                        icon: Platform.isIOS ? Icons.ios_share : Icons.share,
+                        label: l10n.share,
+                        onPressed: () => _shareLocation(context),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _ActionButton(
+                        icon: _isBlocked ? Icons.lock_open : Icons.lock,
+                        label: _isBlocked ? l10n.unblock : l10n.block,
+                        onPressed: () => _sendBlockCommand(context),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 12),
+              ],
+            ]))
+      ])));
+  }
+}
+
+/// Replaces the live status line in alert mode: what happened and when.
+class _AlertHeader extends StatelessWidget {
+  final Event alert;
+
+  const _AlertHeader({required this.alert});
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final locale = Localizations.localeOf(context).toString();
+    final time = alert.eventTime.toLocal();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(time.year, time.month, time.day);
+    final dayLabel = day == today
+        ? l10n.today
+        : day == today.subtract(const Duration(days: 1))
+            ? l10n.yesterday
+            : DateFormat.yMMMd(locale).format(time);
+    const shadows = [Shadow(blurRadius: 4, color: Color(0x80000000))];
+    return Row(
+      children: [
+        Icon(EventDisplay.icon(alert.type), size: 16, color: Colors.white, shadows: shadows),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            '${EventDisplay.label(l10n, alert)} · $dayLabel ${DateFormat.Hm(locale).format(time)}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                  shadows: shadows,
+                ),
+          ),
+        ),
+      ],
+    );
   }
 }
 
