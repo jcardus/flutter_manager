@@ -1,24 +1,28 @@
-import 'dart:developer' as dev;
 import 'dart:async';
+import 'dart:developer' as dev;
+import 'dart:math' show pi;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_marker_cluster/flutter_map_marker_cluster.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart' as geo;
+import 'package:latlong2/latlong.dart';
 import 'package:manager/l10n/app_localizations.dart';
-import '../models/device.dart';
-import '../models/geofence.dart';
-import '../models/position.dart';
-import '../models/event.dart';
-import '../utils/device_colors.dart';
-import '../utils/device_icons.dart';
-import '../utils/vehicle_icon_cache.dart';
-import '../utils/turbo_colormap.dart';
+
 import '../map/styles.dart';
 import '../map/tile_loading.dart';
-import 'map/style_selector.dart';
+import '../models/device.dart';
+import '../models/event.dart';
+import '../models/geofence.dart';
+import '../models/position.dart';
+import '../utils/device_colors.dart';
+import '../utils/device_icons.dart';
 import '../utils/event_display.dart';
+import '../utils/geo_utils.dart';
+import '../utils/turbo_colormap.dart';
+import '../utils/vehicle_icon_cache.dart';
+import 'map/style_selector.dart';
 
 class MapView extends StatefulWidget {
   final Map<int, Device> devices;
@@ -238,6 +242,17 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     );
   }
 
+  /// Heading used while the marker slides: face along the animation path
+  /// (origin → destination) instead of snapping to the target GPS course.
+  double _animatedCourse(int id, Position pos) {
+    final from = _fromPositions[id];
+    if (from == null || _markerT >= 1.0) return pos.course;
+    final toLat = pos.latitude;
+    final toLon = pos.longitude;
+    if (from.latitude == toLat && from.longitude == toLon) return pos.course;
+    return calculateBearing(from.latitude, from.longitude, toLat, toLon);
+  }
+
   @override
   void dispose() {
     _locationSubscription?.cancel();
@@ -454,8 +469,9 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
   Marker _buildMarkerFor(int deviceId, Position position, Device device) {
     final statusColor = DeviceColors.getDeviceColor(device, position, context);
     final colorName = DeviceColors.getDeviceColorName(device, position);
-    final icon = VehicleIcon.forDevice(device.category, colorName, position.course);
-    final remainder = VehicleIcon.rotationRemainder(position.course) * pi / 180;
+    final course = _animatedCourse(deviceId, position);
+    final icon = VehicleIcon.forDevice(device.category, colorName, course);
+    final remainder = VehicleIcon.rotationRemainder(course) * pi / 180;
 
     return Marker(
       key: ValueKey(deviceId),
