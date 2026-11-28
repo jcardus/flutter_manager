@@ -263,6 +263,9 @@ class _MainPageState extends State<MainPage> {
       if (deviceId != _selectedDeviceId) _clearEventFocus();
       _selectedDeviceId = deviceId;
       _selectedIndex = 0; // Switch to map view
+      // Match DeviceBottomSheet's initialChildSize so the map shrinks
+      // before the first center-on-device pass, not after.
+      if (_bottomSheetSize < 0.05) _bottomSheetSize = 0.5;
     });
   }
 
@@ -391,6 +394,7 @@ class _MainPageState extends State<MainPage> {
                   geofences: _geofences,
                   selectedDevice: _selectedDeviceId,
                   selectedIndex: _selectedIndex,
+                  bottomSheetSize: _bottomSheetSize,
                   showingRoute: _showingRoute,
                   routePositions: _routePositions,
                   movingSegmentPositions: _movingSegmentPositions,
