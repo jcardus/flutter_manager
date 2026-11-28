@@ -26,6 +26,9 @@ class MapView extends StatefulWidget {
   final Map<int, Geofence> geofences;
   final int? selectedDevice;
   final int? selectedIndex;
+  /// Fraction of the screen covered by the device bottom sheet (0–1).
+  /// Used to re-center after the map height shrinks when the sheet opens.
+  final double bottomSheetSize;
   final bool showingRoute;
   final List<Position> routePositions;
   final List<Position> movingSegmentPositions;
@@ -45,6 +48,7 @@ class MapView extends StatefulWidget {
     required this.geofences,
     this.selectedDevice,
     this.selectedIndex,
+    this.bottomSheetSize = 0,
     this.showingRoute = false,
     this.routePositions = const [],
     this.movingSegmentPositions = const [],
@@ -273,9 +277,17 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
       WidgetsBinding.instance.addPostFrameCallback((_) => _fitMapToDevices());
     }
 
-    // Center on newly selected device
-    if (widget.selectedDevice != null &&
-        widget.selectedDevice != oldWidget.selectedDevice) {
+    // Center on newly selected device. Also re-center once the bottom sheet
+    // has opened and shrunk the map — the first pass often runs at full
+    // height before [bottomSheetSize] is known.
+    final selectedChanged = widget.selectedDevice != null &&
+        widget.selectedDevice != oldWidget.selectedDevice;
+    final sheetOpened = widget.selectedDevice != null &&
+        !widget.showingRoute &&
+        widget.eventPositionToCenter == null &&
+        widget.bottomSheetSize > 0.05 &&
+        oldWidget.bottomSheetSize <= 0.05;
+    if (selectedChanged || sheetOpened) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _centerOnDevice(widget.selectedDevice!),
       );
@@ -448,8 +460,11 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     return Marker(
       key: ValueKey(deviceId),
       point: _animatedPoint(deviceId, position),
-      width: 96,
-      height: 110,
+      // Marker box matches the SVG. Alignment.center then puts the icon on
+      // the lat/lng; the name label is painted below via overflow so it
+      // does not pull the anchor downward.
+      width: _AnimatedDeviceMarker.iconSize,
+      height: _AnimatedDeviceMarker.iconSize,
       alignment: Alignment.center,
       child: _AnimatedDeviceMarker(
         deviceId: deviceId,
@@ -720,8 +735,8 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
           markers.add(
             Marker(
               point: point,
-              width: 96,
-              height: 110,
+              width: _AnimatedDeviceMarker.iconSize,
+              height: _AnimatedDeviceMarker.iconSize,
               alignment: Alignment.center,
               child: Transform.rotate(
                 angle: remainder,
@@ -968,6 +983,10 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
 }
 
 class _AnimatedDeviceMarker extends StatelessWidget {
+  /// Side length of the vehicle SVG — also the Marker width/height so
+  /// [Alignment.center] lands on the graphic, not the name label.
+  static const double iconSize = 72;
+
   final int deviceId;
   final VehicleIcon icon;
   final Color statusColor;
@@ -990,40 +1009,53 @@ class _AnimatedDeviceMarker extends StatelessWidget {
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TweenAnimationBuilder<double>(
-            key: ValueKey('rot_$deviceId'),
-            tween: Tween(end: rotationRemainder),
-            duration: const Duration(seconds: 2),
-            curve: Curves.easeOut,
-            builder: (context, angle, child) =>
-                Transform.rotate(angle: angle, child: child),
-            child: _SvgIcon(
-              icon: icon,
-              statusColor: statusColor,
-              fallbackIcon: fallbackIcon,
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-            decoration: BoxDecoration(
-              color: Colors.white.withAlpha(204),
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: Text(
-              deviceName,
-              style: const TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w500,
-                color: Colors.black,
+      child: SizedBox(
+        width: iconSize,
+        height: iconSize,
+        child: Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.center,
+          children: [
+            TweenAnimationBuilder<double>(
+              key: ValueKey('rot_$deviceId'),
+              tween: Tween(end: rotationRemainder),
+              duration: const Duration(seconds: 2),
+              curve: Curves.easeOut,
+              builder: (context, angle, child) =>
+                  Transform.rotate(angle: angle, child: child),
+              child: _SvgIcon(
+                icon: icon,
+                statusColor: statusColor,
+                fallbackIcon: fallbackIcon,
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
             ),
-          ),
-        ],
+            Positioned(
+              top: iconSize,
+              left: -24,
+              right: -24,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withAlpha(204),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    deviceName,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.black,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
