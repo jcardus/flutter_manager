@@ -448,8 +448,10 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     return Marker(
       key: ValueKey(deviceId),
       point: _animatedPoint(deviceId, position),
-      width: 96,
-      height: 110,
+      // Match the SVG so Alignment.center puts the icon on the lat/lng;
+      // the name label paints below via overflow and does not shift the anchor.
+      width: 72,
+      height: 72,
       alignment: Alignment.center,
       child: _AnimatedDeviceMarker(
         deviceId: deviceId,
@@ -720,8 +722,8 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
           markers.add(
             Marker(
               point: point,
-              width: 96,
-              height: 110,
+              width: 72,
+              height: 72,
               alignment: Alignment.center,
               child: Transform.rotate(
                 angle: remainder,
@@ -990,8 +992,9 @@ class _AnimatedDeviceMarker extends StatelessWidget {
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
         children: [
           TweenAnimationBuilder<double>(
             key: ValueKey('rot_$deviceId'),
@@ -1006,21 +1009,29 @@ class _AnimatedDeviceMarker extends StatelessWidget {
               fallbackIcon: fallbackIcon,
             ),
           ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-            decoration: BoxDecoration(
-              color: Colors.white.withAlpha(204),
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: Text(
-              deviceName,
-              style: const TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w500,
-                color: Colors.black,
+          Positioned(
+            top: 72,
+            left: -24,
+            right: -24,
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                decoration: BoxDecoration(
+                  color: Colors.white.withAlpha(204),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  deviceName,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w500,
+                    color: Colors.black,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
             ),
           ),
         ],
