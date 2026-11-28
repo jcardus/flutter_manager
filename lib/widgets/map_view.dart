@@ -2,7 +2,6 @@ import 'dart:developer' as dev;
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:flutter_map_cancellable_tile_provider/flutter_map_cancellable_tile_provider.dart';
 import 'package:flutter_map_marker_cluster/flutter_map_marker_cluster.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:latlong2/latlong.dart';
@@ -14,11 +13,12 @@ import '../models/position.dart';
 import '../models/event.dart';
 import '../utils/device_colors.dart';
 import '../utils/device_icons.dart';
-import '../utils/svg_cache.dart';
+import '../utils/vehicle_icon_cache.dart';
 import '../utils/turbo_colormap.dart';
 import '../map/styles.dart';
+import '../map/tile_loading.dart';
 import 'map/style_selector.dart';
-import '../icons/icons.dart' as platform_icons;
+import '../utils/event_display.dart';
 
 class MapView extends StatefulWidget {
   final Map<int, Device> devices;
@@ -63,6 +63,7 @@ class MapView extends StatefulWidget {
 }
 
 class _MapViewState extends State<MapView> with TickerProviderStateMixin {
+  final _tileProvider = TileLoading.provider();
   final _mapController = MapController();
   int _styleIndex = 0;
   bool _geofencesSelected = true;
@@ -241,10 +242,28 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     super.dispose();
   }
 
+  /// Vehicle icon shapes already queued for prefetching.
+  final Set<String> _prefetchedIconShapes = {};
+
+  /// Once the fleet's first icons have had a chance to load, fetch every
+  /// angle of its vehicle types so turning vehicles don't wait.
+  void _prefetchVehicleIcons() {
+    final shapes = widget.devices.values
+        .map((d) => VehicleIcon.shapeFor(d.category))
+        .where(_prefetchedIconShapes.add)
+        .toList();
+    if (shapes.isEmpty) return;
+    Future.delayed(
+      const Duration(seconds: 3),
+      () => VehicleIconCache.prefetch(shapes),
+    );
+  }
+
   @override
   void didUpdateWidget(MapView oldWidget) {
     super.didUpdateWidget(oldWidget);
     _onPositionsChanged();
+    _prefetchVehicleIcons();
 
     // Initial fit on first data
     if (!_initialFitDone &&
@@ -262,10 +281,12 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
       );
     }
 
-    // Pan to selected device if it moves outside the visible map
+    // Pan to selected device if it moves outside the visible map, unless
+    // the user is looking at a past position (e.g. an opened alert).
     if (widget.selectedDevice != null &&
         widget.selectedDevice == oldWidget.selectedDevice &&
-        !widget.showingRoute) {
+        !widget.showingRoute &&
+        widget.eventPositionToCenter == null) {
       final pos = widget.positions[widget.selectedDevice!];
       if (pos != null) {
         final deviceLatLng = LatLng(pos.latitude, pos.longitude);
@@ -282,7 +303,11 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     if (widget.eventPositionToCenter != null &&
         widget.eventPositionToCenter != oldWidget.eventPositionToCenter) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        final pos = widget.eventPositionToCenter!;
+        final pos = widget.eventPositionToCenter;
+        if (pos == null) return;
+        // Don't let a running pan (e.g. to the device just selected) carry
+        // the map away from this position.
+        _animController?.stop();
         final target = LatLng(pos.latitude, pos.longitude);
         final isScrub = widget.positionLabel == 'Scrub';
         if (isScrub) {
@@ -410,112 +435,15 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     }
   }
 
-  static const _category3dIcon = {
-    'default': 'sedan_50',
-    'car': 'sedan_50',
-    'van': 'furgoneta_60',
-    'camper': 'furgoneta_ventana',
-    'truck': 'cam_caja_60',
-    'bus': 'bus_85',
-    'tractor': 'tractor_v2',
-    'crane': 'grua_v2',
-    'trailer': 'remolque_caja_70',
-    'trailer2': 'remolque_jaula',
-    'motorcycle': 'moto_50',
-    'scooter': 'motoneta_45',
-    'construction': 'retroex',
-    'freightelevator': 'montacarga',
-    'boat': 'barco',
-    'ship': 'barco',
-    'plane': 'helicoptero',
-    'helicopter': 'helicoptero',
-    'bicycle': 'bici_40',
-    'person': 'sedan_50',
-    'animal': 'sedan_50',
-    'pickup': 'pickup_60',
-    'taxi': 'taxi',
-    'planer': 'aplanadora_75',
-    'excavator': 'excavadora',
-    'excavatorcrane': 'grua_excavadora_85',
-  };
+  IconData _getEventIcon(String type) => EventDisplay.icon(type);
 
-  static const _iconBaseUrl =
-      'https://library.service24gps.com/img/iconUber/iconsDinamicos_new_medidas/';
-
-  static const _colorNameToHex = {
-    'green': '22c55e', // moving
-    'yellow': 'eab308', // idle (ignition on, stopped)
-    'orange': 'f97316', // parked (ignition off)
-    'red': 'ef4444', // offline
-  };
-
-  static const _rotationStep = 22.5; // 16 frames per 360°
-
-  String _iconUrl(String? category, String colorName, double course) {
-    final icon =
-        _category3dIcon[category?.toLowerCase()] ?? _category3dIcon['default']!;
-    final hex = _colorNameToHex[colorName] ?? _colorNameToHex['grey']!;
-    final snapped = (course % 360 ~/ _rotationStep) * _rotationStep;
-    return '$_iconBaseUrl$icon.php?grados=${snapped.toStringAsFixed(1)}&c=$hex&b=F0F0F0';
-  }
-
-  /// Remainder degrees after quantizing to 22.5° frames
-  double _rotationRemainder(double course) {
-    return (course % 360) - (course % 360 ~/ _rotationStep) * _rotationStep;
-  }
-
-  IconData _getEventIcon(String type) {
-    switch (type.toLowerCase()) {
-      case 'ignitionon':
-        return platform_icons.PlatformIcons.ignitionOn;
-      case 'ignitionoff':
-        return platform_icons.PlatformIcons.ignitionOff;
-      case 'geofenceenter':
-        return Icons.login;
-      case 'geofenceexit':
-        return Icons.logout;
-      case 'alarm':
-        return Icons.warning;
-      case 'commandresult':
-        return Icons.check_circle;
-      case 'devicemoving':
-      case 'tripstart':
-        return Icons.play_arrow;
-      case 'devicestopped':
-      case 'tripend':
-      case 'stopstart':
-      case 'stopend':
-        return Icons.stop;
-      case 'deviceoverspeed':
-        return Icons.speed;
-      default:
-        return Icons.event;
-    }
-  }
-
-  Color _getEventColor(String type) {
-    final colors = Theme.of(context).colorScheme;
-    switch (type.toLowerCase()) {
-      case 'ignitionon':
-      case 'devicemoving':
-      case 'tripstart':
-        return colors.tertiary;
-      case 'ignitionoff':
-      case 'devicestopped':
-      case 'tripend':
-      case 'stopstart':
-      case 'stopend':
-        return colors.error;
-      default:
-        return colors.primary;
-    }
-  }
+  Color _getEventColor(String type) => EventDisplay.color(context, type);
 
   Marker _buildMarkerFor(int deviceId, Position position, Device device) {
     final statusColor = DeviceColors.getDeviceColor(device, position, context);
     final colorName = DeviceColors.getDeviceColorName(device, position);
-    final url = _iconUrl(device.category, colorName, position.course);
-    final remainder = _rotationRemainder(position.course) * pi / 180;
+    final icon = VehicleIcon.forDevice(device.category, colorName, position.course);
+    final remainder = VehicleIcon.rotationRemainder(position.course) * pi / 180;
 
     return Marker(
       key: ValueKey(deviceId),
@@ -525,7 +453,7 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
       alignment: Alignment.center,
       child: _AnimatedDeviceMarker(
         deviceId: deviceId,
-        url: url,
+        icon: icon,
         statusColor: statusColor,
         rotationRemainder: remainder,
         deviceName: device.name,
@@ -787,8 +715,8 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
         if (device != null) {
           final statusColor = DeviceColors.getDeviceColor(device, pos, context);
           final colorName = DeviceColors.getDeviceColorName(device, pos);
-          final url = _iconUrl(device.category, colorName, pos.course);
-          final remainder = _rotationRemainder(pos.course) * pi / 180;
+          final icon = VehicleIcon.forDevice(device.category, colorName, pos.course);
+          final remainder = VehicleIcon.rotationRemainder(pos.course) * pi / 180;
           markers.add(
             Marker(
               point: point,
@@ -798,7 +726,7 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
               child: Transform.rotate(
                 angle: remainder,
                 child: _SvgIcon(
-                  url: url,
+                  icon: icon,
                   statusColor: statusColor,
                   fallbackIcon: DeviceIcons.getCategoryIcon(device),
                 ),
@@ -907,8 +835,11 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
             TileLayer(
               urlTemplate: style.urlTemplateFor(context),
               subdomains: style.subdomains,
-              userAgentPackageName: 'com.frotaweb.manager',
-              tileProvider: CancellableNetworkTileProvider(),
+              userAgentPackageName: 'com.fleetmap.fleetmanager',
+              tileProvider: _tileProvider,
+              errorTileCallback: TileLoading.onTileError,
+              // Failed tiles that scroll away are reloaded when they return.
+              evictErrorTileStrategy: EvictErrorTileStrategy.notVisibleRespectMargin,
             ),
             if (_geofencesSelected) ...[
               PolygonLayer(polygons: _buildGeofencePolygons()),
@@ -1038,7 +969,7 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
 
 class _AnimatedDeviceMarker extends StatelessWidget {
   final int deviceId;
-  final String url;
+  final VehicleIcon icon;
   final Color statusColor;
   final double rotationRemainder;
   final String deviceName;
@@ -1047,7 +978,7 @@ class _AnimatedDeviceMarker extends StatelessWidget {
 
   const _AnimatedDeviceMarker({
     required this.deviceId,
-    required this.url,
+    required this.icon,
     required this.statusColor,
     required this.rotationRemainder,
     required this.deviceName,
@@ -1070,7 +1001,7 @@ class _AnimatedDeviceMarker extends StatelessWidget {
             builder: (context, angle, child) =>
                 Transform.rotate(angle: angle, child: child),
             child: _SvgIcon(
-              url: url,
+              icon: icon,
               statusColor: statusColor,
               fallbackIcon: fallbackIcon,
             ),
@@ -1099,12 +1030,12 @@ class _AnimatedDeviceMarker extends StatelessWidget {
 }
 
 class _SvgIcon extends StatefulWidget {
-  final String url;
+  final VehicleIcon icon;
   final Color statusColor;
   final IconData fallbackIcon;
 
   const _SvgIcon({
-    required this.url,
+    required this.icon,
     required this.statusColor,
     this.fallbackIcon = Icons.navigation,
   });
@@ -1120,26 +1051,32 @@ class _SvgIconState extends State<_SvgIcon> {
   @override
   void initState() {
     super.initState();
-    _svgData = SvgCache.getSync(widget.url);
+    _svgData = VehicleIconCache.svgSync(widget.icon);
     if (_svgData == null) _load();
   }
 
   @override
   void didUpdateWidget(_SvgIcon old) {
     super.didUpdateWidget(old);
-    if (old.url != widget.url) {
-      _svgData = SvgCache.getSync(widget.url);
-      _failed = false;
-      if (_svgData == null) _load();
+    if (old.icon != widget.icon) {
+      // Keep showing the previous icon until the new one is ready, so the
+      // marker doesn't vanish when the vehicle turns or changes status.
+      final ready = VehicleIconCache.svgSync(widget.icon);
+      if (ready != null) {
+        _svgData = ready;
+      } else {
+        _load();
+      }
     }
   }
 
   Future<void> _load() async {
-    final svg = await SvgCache.get(widget.url);
-    if (!mounted) return;
+    final requested = widget.icon;
+    final svg = await VehicleIconCache.load(requested);
+    if (!mounted || widget.icon != requested) return;
     setState(() {
-      _svgData = svg;
-      _failed = svg == null;
+      if (svg != null) _svgData = svg;
+      _failed = svg == null && _svgData == null;
     });
   }
 
