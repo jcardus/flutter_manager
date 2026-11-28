@@ -10,21 +10,36 @@ import 'package:http/http.dart' as http;
 import 'package:http_cache_file_store/http_cache_file_store.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// Provides disk-cached, cancellable tile loading with automatic fallback.
+/// Provides disk-cached tile loading with automatic retries.
 ///
 /// Tile requests are cached to disk so previously visited map areas load
-/// instantly (0 ms) without hitting the network or being throttled.
-/// Tile requests are cancelled the moment they leave the viewport.
+/// instantly without hitting the network. Transient failures (timeouts,
+/// 429/5xx) are retried at the HTTP layer; flutter_map also reloads failed
+/// tiles via [onTileError].
+///
+/// Cancellation-on-scroll is disabled: cancelling mid-flight left transparent
+/// "success" tiles that never retried and appeared as permanent blanks.
 class TileLoading {
   TileLoading._();
 
   static CacheStore? _store;
+  static Dio? _dio;
   static final _attempts = Expando<int>('tileRetryAttempts');
   static const _tileRetryDelays = [
     Duration(seconds: 2),
     Duration(seconds: 5),
     Duration(seconds: 15),
     Duration(seconds: 30),
+  ];
+
+  static const _hitCacheOnErrorCodes = [
+    404,
+    408,
+    429,
+    500,
+    502,
+    503,
+    504,
   ];
 
   /// Initialize the disk cache store during app startup.
@@ -46,30 +61,48 @@ class TileLoading {
     }
   }
 
-  /// Returns a [CachedTileProvider] with persistent disk cache and cancellation.
-  static TileProvider provider() {
-    final store = _store ?? MemCacheStore();
+  static Dio _sharedDio() {
+    if (_dio != null) return _dio!;
     final dio = Dio(
       BaseOptions(
-        connectTimeout: const Duration(seconds: 6),
-        receiveTimeout: const Duration(seconds: 10),
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 15),
         headers: {
           'User-Agent': 'com.fleetmap.fleetmanager',
         },
       ),
     );
+    dio.interceptors.add(_TileRetryInterceptor(dio));
+    _dio = dio;
+    return dio;
+  }
 
-    return CachedTileProvider(
+  /// Returns a [CachedTileProvider] with persistent disk cache.
+  static TileProvider provider() {
+    final store = _store ?? MemCacheStore();
+    return _StableCachedTileProvider(
       store: store,
-      dio: dio,
+      dio: _sharedDio(),
       cachePolicy: CachePolicy.forceCache,
       maxStale: const Duration(days: 30),
       hitCacheOnNetworkFailure: true,
-      keyBuilder: ({required Uri url, Map<String, String>? headers, Object? body}) {
-        // Normalize Google mt0, mt1, mt2, mt3 subdomains so tiles are shared
-        final host = url.host.replaceAll(RegExp(r'mt[0-3]\.google\.com'), 'mt.google.com');
+      hitCacheOnErrorCodes: _hitCacheOnErrorCodes,
+      keyBuilder: ({
+        required Uri url,
+        Map<String, String>? headers,
+        Object? body,
+      }) {
+        // Normalize Google mt0–mt3 subdomains so tiles are shared.
+        final host = url.host.replaceAll(
+          RegExp(r'mt[0-3]\.google\.com'),
+          'mt.google.com',
+        );
         final normalized = url.replace(host: host);
-        return CacheOptions.defaultCacheKeyBuilder(url: normalized, headers: headers, body: body);
+        return CacheOptions.defaultCacheKeyBuilder(
+          url: normalized,
+          headers: headers,
+          body: body,
+        );
       },
     );
   }
@@ -79,12 +112,34 @@ class TileLoading {
       status == 408 || status == 429 || status >= 500;
 
   @visibleForTesting
-  static bool isRetryableError(Object error) =>
-      error is! http.RequestAbortedException &&
-      (error is TimeoutException ||
-          error is SocketException ||
-          error is HttpException ||
-          error is http.ClientException);
+  static bool isRetryableError(Object error) {
+    if (error is DioException) return isRetryableDioError(error);
+    return error is! http.RequestAbortedException &&
+        (error is TimeoutException ||
+            error is SocketException ||
+            error is HttpException ||
+            error is http.ClientException);
+  }
+
+  @visibleForTesting
+  static bool isRetryableDioError(DioException error) {
+    switch (error.type) {
+      case DioExceptionType.cancel:
+        return false;
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.sendTimeout:
+      case DioExceptionType.receiveTimeout:
+      case DioExceptionType.transformTimeout:
+      case DioExceptionType.connectionError:
+        return true;
+      case DioExceptionType.badResponse:
+        final status = error.response?.statusCode;
+        return status != null && isRetryableStatus(status);
+      case DioExceptionType.badCertificate:
+      case DioExceptionType.unknown:
+        return true;
+    }
+  }
 
   /// Reloads a failed tile after a delay, a few times.
   static void onTileError(TileImage tile, Object error, StackTrace? stackTrace) {
@@ -95,5 +150,52 @@ class TileLoading {
       if (tile.cancelLoading.isCompleted || !tile.loadError) return;
       tile.load();
     });
+  }
+}
+
+/// Same as [CachedTileProvider] but keeps in-flight loads when tiles briefly
+/// leave the viewport, avoiding cancel→transparent blanks that never retry.
+class _StableCachedTileProvider extends CachedTileProvider {
+  _StableCachedTileProvider({
+    required super.store,
+    super.dio,
+    super.cachePolicy,
+    super.maxStale,
+    super.hitCacheOnNetworkFailure,
+    super.hitCacheOnErrorCodes,
+    super.keyBuilder,
+  });
+
+  @override
+  bool get supportsCancelLoading => false;
+}
+
+/// Retries transient Dio failures a few times before failing the tile load.
+class _TileRetryInterceptor extends Interceptor {
+  _TileRetryInterceptor(this._dio, {this.maxRetries = 3});
+
+  final Dio _dio;
+  final int maxRetries;
+  static const _extraKey = 'tileRetry';
+
+  @override
+  Future<void> onError(
+    DioException err,
+    ErrorInterceptorHandler handler,
+  ) async {
+    final attempt = err.requestOptions.extra[_extraKey] as int? ?? 0;
+    if (attempt >= maxRetries || !TileLoading.isRetryableDioError(err)) {
+      return handler.next(err);
+    }
+
+    err.requestOptions.extra[_extraKey] = attempt + 1;
+    await Future<void>.delayed(Duration(milliseconds: 200 * (1 << attempt)));
+
+    try {
+      final response = await _dio.fetch<dynamic>(err.requestOptions);
+      return handler.resolve(response);
+    } on DioException catch (retryError) {
+      return handler.next(retryError);
+    }
   }
 }
