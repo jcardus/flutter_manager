@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../models/device.dart';
@@ -68,6 +69,8 @@ class _DeviceRouteState extends State<DeviceRoute> {
   List<Stop> _stops = [];
   List<Position> _positions = [];
   bool _isLoading = false;
+  /// Shows the whole day with one slider instead of the trips and stops.
+  bool _fullDay = false;
   final ApiService _apiService = ApiService();
 
   @override
@@ -384,11 +387,33 @@ class _DeviceRouteState extends State<DeviceRoute> {
     return items;
   }
 
+  void _setFullDay(bool fullDay) {
+    if (fullDay == _fullDay) return;
+    if (fullDay) _clearSegmentHighlight();
+    setState(() => _fullDay = fullDay);
+  }
+
+  /// The full-day slider moves the marker over the whole route, so a
+  /// highlighted trip would only get in the way.
+  void _clearSegmentHighlight() {
+    final highlighted = widget.highlightedSegmentPositions;
+    if (highlighted == null || highlighted.isEmpty) return;
+    for (final item in _buildListItems()) {
+      if (item is _StateSeparator &&
+          item.positions.isNotEmpty &&
+          item.positions.first.id == highlighted.first.id) {
+        widget.onStateSegmentTap?.call([], item.startEvent, item.endEvent);
+        return;
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final locale = Localizations.localeOf(context).toString();
+    final l10n = AppLocalizations.of(context)!;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 15),
       child: Column(
@@ -437,6 +462,19 @@ class _DeviceRouteState extends State<DeviceRoute> {
               ),
             ],
           ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: SegmentedButton<bool>(
+              segments: [
+                ButtonSegment(value: false, label: Text(l10n.routeViewTrips)),
+                ButtonSegment(value: true, label: Text(l10n.routeViewFullDay)),
+              ],
+              selected: {_fullDay},
+              showSelectedIcon: false,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              onSelectionChanged: (selection) => _setFullDay(selection.first),
+            ),
+          ),
           // Events list
           if (_isLoading)
             const Center(
@@ -448,7 +486,13 @@ class _DeviceRouteState extends State<DeviceRoute> {
           else
             Builder(
               builder: (context) {
-                final items = _buildListItems();
+                if (_fullDay && _positions.isNotEmpty) {
+                  return DayScrubber(
+                    positions: _positions,
+                    onScrub: (p) => widget.onPositionTap?.call(p, false, 'Scrub'),
+                  );
+                }
+                final items = _fullDay ? const <_ListItem>[] : _buildListItems();
                 if (items.isEmpty) {
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 16.0),
@@ -483,6 +527,7 @@ class _DeviceRouteState extends State<DeviceRoute> {
                         maxSpeed: item.maxSpeed,
                         positions: item.positions,
                         isHighlighted: isHighlighted,
+                        onScrub: (p) => widget.onPositionTap?.call(p, false, 'Scrub'),
                         onTap: item.state.toLowerCase() == 'moving' && item.positions.isNotEmpty
                             ? () {
                                 // Toggle off if already highlighted, otherwise highlight this segment
@@ -514,7 +559,128 @@ class _DeviceRouteState extends State<DeviceRoute> {
   }
 }
 
-class _StateRow extends StatelessWidget {
+/// The whole day's route on one speed graph, with a slider that moves the
+/// marker along it.
+@visibleForTesting
+class DayScrubber extends StatefulWidget {
+  final List<Position> positions;
+  final ValueChanged<Position> onScrub;
+
+  const DayScrubber({super.key, required this.positions, required this.onScrub});
+
+  @override
+  State<DayScrubber> createState() => _DayScrubberState();
+}
+
+class _DayScrubberState extends State<DayScrubber> {
+  double _index = 0;
+  late double _distanceKm;
+  late double _maxSpeedKmh;
+
+  @override
+  void initState() {
+    super.initState();
+    _summarize();
+  }
+
+  @override
+  void didUpdateWidget(DayScrubber oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.positions != oldWidget.positions) {
+      _index = 0;
+      _summarize();
+    }
+  }
+
+  void _summarize() {
+    final positions = widget.positions;
+    _distanceKm = calculateTotalDistance(positions);
+    _maxSpeedKmh = positions.fold(0.0, (max, p) => p.speed > max ? p.speed : max) * 1.852;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final locale = Localizations.localeOf(context).toString();
+    final time = DateFormat.Hm(locale);
+    final positions = widget.positions;
+    final last = positions.length - 1;
+    final index = _index.clamp(0, last).toInt();
+    final current = positions[index];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '${time.format(positions.first.fixTime.toLocal())} – '
+            '${time.format(positions.last.fixTime.toLocal())} · '
+            '${_distanceKm.toStringAsFixed(1)} km · '
+            'max ${_maxSpeedKmh.toStringAsFixed(0)} km/h',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              height: 72,
+              color: colors.primaryContainer.withValues(alpha: 0.5),
+              child: CustomPaint(
+                size: Size.infinite,
+                painter: SpeedGraphPainter(
+                  positions: positions,
+                  maxSpeed: _maxSpeedKmh,
+                  color: colors.tertiary.withValues(alpha: 0.7),
+                  showScale: true,
+                  scaleColor: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+          if (last > 0)
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 2,
+                trackShape: const _FullWidthTrackShape(),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+              ),
+              child: Slider(
+                key: const ValueKey('daySlider'),
+                value: _index.clamp(0, last.toDouble()),
+                min: 0,
+                max: last.toDouble(),
+                onChanged: (v) {
+                  setState(() => _index = v);
+                  widget.onScrub(positions[v.clamp(0, last).toInt()]);
+                },
+              ),
+            ),
+          Text(
+            '${DateFormat.jms(locale).format(current.fixTime.toLocal())} · '
+            '${(current.speed * 1.852).toStringAsFixed(0)} km/h',
+            style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.bold),
+          ),
+          if (current.address != null && current.address!.isNotEmpty)
+            Text(
+              current.address!,
+              style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StateRow extends StatefulWidget {
   final String state;
   final Duration duration;
   final double? distance; // Distance in kilometers
@@ -522,6 +688,7 @@ class _StateRow extends StatelessWidget {
   final List<Position> positions; // Positions for speed graph
   final bool isHighlighted;
   final VoidCallback? onTap;
+  final ValueChanged<Position>? onScrub;
 
   const _StateRow({
     required this.state,
@@ -531,7 +698,23 @@ class _StateRow extends StatelessWidget {
     this.positions = const [],
     this.isHighlighted = false,
     this.onTap,
+    this.onScrub,
   });
+
+  @override
+  State<_StateRow> createState() => _StateRowState();
+}
+
+class _StateRowState extends State<_StateRow> {
+  double _scrubIndex = 0;
+
+  @override
+  void didUpdateWidget(_StateRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.positions != oldWidget.positions) {
+      _scrubIndex = 0;
+    }
+  }
 
   String _formatDuration(Duration duration) {
     final hours = duration.inHours;
@@ -548,7 +731,16 @@ class _StateRow extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final localizations = AppLocalizations.of(context)!;
-    final isMoving = state.toLowerCase() == 'moving';
+    final isMoving = widget.state.toLowerCase() == 'moving';
+    final isHighlighted = widget.isHighlighted;
+    final positions = widget.positions;
+    final maxSpeed = widget.maxSpeed;
+    final distance = widget.distance;
+    final canScrub = isHighlighted && isMoving && positions.length > 1;
+    final scrubIdx = canScrub
+        ? _scrubIndex.clamp(0, positions.length - 1).toInt()
+        : 0;
+    final scrubSpeedKmh = canScrub ? positions[scrubIdx].speed * 1.852 : 0.0;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.0),
@@ -561,22 +753,29 @@ class _StateRow extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12.0),
-            child: InkWell(
-              onTap: onTap,
+            padding: EdgeInsets.symmetric(horizontal: isHighlighted ? 4.0 : 12.0),
+            child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
+              child: Material(
+                color: Colors.transparent,
                 child: CustomPaint(
                   painter: isMoving && positions.length > 1
                       ? SpeedGraphPainter(
                           positions: positions,
                           maxSpeed: maxSpeed ?? 0,
-                          color: colors.tertiary.withValues(alpha: 0.5),
+                          color: colors.tertiary.withValues(alpha: isHighlighted ? 0.9 : 0.5),
+                          showScale: isHighlighted,
+                          scaleColor: Colors.white,
                         )
                       : null,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOut,
+                    width: isHighlighted ? 320 : null,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isHighlighted ? 0 : 12,
+                      vertical: isHighlighted ? 28 : 6,
+                    ),
                     decoration: BoxDecoration(
                       color: isHighlighted
                           ? colors.primary.withValues(alpha: 0.3)
@@ -600,23 +799,33 @@ class _StateRow extends StatelessWidget {
                             ]
                           : null,
                     ),
-                    child: Row(
+                    child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          isMoving ? platform_icons.PlatformIcons.play : Icons.stop_circle,
-                          size: 14,
-                          color: isHighlighted
-                              ? Colors.white
-                              : isMoving ? colors.primary : colors.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 6),
+                    InkWell(
+                      onTap: widget.onTap,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: isHighlighted ? 12 : 0),
+                      child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!isHighlighted) ...[
+                          Icon(
+                            isMoving ? platform_icons.PlatformIcons.play : Icons.stop_circle,
+                            size: 14,
+                            color: isMoving ? colors.primary : colors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 6),
+                        ],
                         Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${isMoving ? localizations.stateMoving : localizations.stateStopped} - ${_formatDuration(duration)}',
+                              isHighlighted
+                                  ? '${_formatDuration(widget.duration)}${distance != null ? ' · ${distance.toStringAsFixed(1)} km' : ''}${maxSpeed != null ? ' · max ${maxSpeed.toStringAsFixed(0)} km/h' : ''}'
+                                  : '${isMoving ? localizations.stateMoving : localizations.stateStopped} - ${_formatDuration(widget.duration)}',
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: isHighlighted
                                     ? Colors.white
@@ -632,9 +841,9 @@ class _StateRow extends StatelessWidget {
                                 ] : null,
                               ),
                             ),
-                            if (distance != null || maxSpeed != null)
+                            if (!isHighlighted && (distance != null || maxSpeed != null))
                               Text(
-                                '${distance != null ? '${distance!.toStringAsFixed(1)} km' : ''}${distance != null && maxSpeed != null ? ' · ' : ''}${maxSpeed != null ? 'max: ${maxSpeed!.toStringAsFixed(0)} km/h' : ''}',
+                                '${distance != null ? '${distance.toStringAsFixed(1)} km' : ''}${distance != null && maxSpeed != null ? ' · ' : ''}${maxSpeed != null ? 'max: ${maxSpeed.toStringAsFixed(0)} km/h' : ''}',
                                 style: theme.textTheme.bodySmall?.copyWith(
                                   color: isHighlighted
                                       ? Colors.white
@@ -653,6 +862,59 @@ class _StateRow extends StatelessWidget {
                               ),
                           ],
                         ),
+                      ],
+                    ),
+                    ),
+                    ),
+                        if (canScrub) ...[
+                          const SizedBox(height: 8),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${scrubSpeedKmh.toStringAsFixed(0)} km/h · ${DateFormat.jms(Localizations.localeOf(context).toString()).format(positions[scrubIdx].fixTime.toLocal())}',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                if (positions[scrubIdx].address != null)
+                                  Text(
+                                    positions[scrubIdx].address!,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                              ],
+                            ),
+                          ),
+                          SliderTheme(
+                            data: SliderTheme.of(context).copyWith(
+                              trackHeight: 2,
+                              trackShape: const _FullWidthTrackShape(),
+                              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                            ),
+                            child: Slider(
+                              value: _scrubIndex.clamp(0, (positions.length - 1).toDouble()),
+                              min: 0,
+                              max: (positions.length - 1).toDouble(),
+                              activeColor: Colors.white,
+                              inactiveColor: Colors.white.withValues(alpha: 0.3),
+                              onChanged: (v) {
+                                setState(() => _scrubIndex = v);
+                                final idx = v.clamp(0, positions.length - 1).toInt();
+                                widget.onScrub?.call(positions[idx]);
+                              },
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -764,11 +1026,15 @@ class SpeedGraphPainter extends CustomPainter {
   final List<Position> positions;
   final double maxSpeed;
   final Color color;
+  final bool showScale;
+  final Color scaleColor;
 
   SpeedGraphPainter({
     required this.positions,
     required this.maxSpeed,
     required this.color,
+    this.showScale = false,
+    this.scaleColor = const Color(0xFFFFFFFF),
   });
 
   @override
@@ -819,13 +1085,52 @@ class SpeedGraphPainter extends CustomPainter {
     path.close();
 
     canvas.drawPath(path, paint);
+
+    if (showScale) {
+      final y = size.height - (actualMaxSpeed / normalizer) * size.height;
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: '${actualMaxSpeed.toStringAsFixed(0)} km/h',
+          style: TextStyle(
+            color: scaleColor,
+            fontSize: 10,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        textDirection: ui.TextDirection.ltr,
+      )..layout();
+      final labelY = (y + 2).clamp(0.0, size.height - tp.height);
+      tp.paint(canvas, Offset(2, labelY));
+    }
   }
 
   @override
   bool shouldRepaint(SpeedGraphPainter oldDelegate) {
     return oldDelegate.positions != positions ||
         oldDelegate.maxSpeed != maxSpeed ||
-        oldDelegate.color != color;
+        oldDelegate.color != color ||
+        oldDelegate.showScale != showScale ||
+        oldDelegate.scaleColor != scaleColor;
+  }
+}
+
+class _FullWidthTrackShape extends RoundedRectSliderTrackShape {
+  const _FullWidthTrackShape();
+
+  @override
+  Rect getPreferredRect({
+    required RenderBox parentBox,
+    Offset offset = Offset.zero,
+    required SliderThemeData sliderTheme,
+    bool isEnabled = false,
+    bool isDiscrete = false,
+  }) {
+    final trackHeight = sliderTheme.trackHeight ?? 2.0;
+    final trackLeft = offset.dx;
+    final trackTop = offset.dy + (parentBox.size.height - trackHeight) / 2;
+    final trackWidth = parentBox.size.width;
+    return Rect.fromLTWH(trackLeft, trackTop, trackWidth, trackHeight);
   }
 }
 
