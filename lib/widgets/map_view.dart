@@ -870,6 +870,8 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
               tileProvider: _tileProvider,
               errorTileCallback: TileLoading.onTileError,
               // Failed tiles that scroll away are reloaded when they return.
+              // (Cancellation is disabled on the provider so brief pans do not
+              // leave transparent tiles that never retry.)
               evictErrorTileStrategy: EvictErrorTileStrategy.notVisibleRespectMargin,
             ),
             if (_geofencesSelected) ...[
