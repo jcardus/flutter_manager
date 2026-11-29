@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:dio_cache_interceptor/dio_cache_interceptor.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_cache/flutter_map_cache.dart';
 import 'package:http/http.dart' as http;
@@ -166,8 +167,21 @@ class _StableCachedTileProvider extends CachedTileProvider {
     super.keyBuilder,
   });
 
+  /// flutter_map requires [getImage] when this is false. We disable cancel so
+  /// prune does not abort Dio mid-flight (which paints a permanent blank tile).
   @override
   bool get supportsCancelLoading => false;
+
+  @override
+  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) {
+    // Never-completing future: CachedImageProvider only cancels when this
+    // resolves, so scroll/prune cannot abort the request.
+    return getImageWithCancelLoadingSupport(
+      coordinates,
+      options,
+      Completer<void>().future,
+    );
+  }
 }
 
 /// Retries transient Dio failures a few times before failing the tile load.
