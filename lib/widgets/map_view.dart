@@ -218,15 +218,18 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     if (_markerAnimController == null) {
       _markerAnimController =
           AnimationController(vsync: this, duration: const Duration(seconds: 2))
-            ..addListener(
-              () => setState(() => _markerT = _markerAnimController!.value),
-            )
+            ..addListener(() {
+              setState(() => _markerT = _markerAnimController!.value);
+              _followSelectedMarker();
+            })
             ..addStatusListener((s) {
               if (s == AnimationStatus.completed) _fromPositions.clear();
             });
     } else {
       _markerAnimController!.reset();
     }
+    // A concurrent pan (e.g. edge-snap) would fight the per-frame follow.
+    _animController?.stop();
     _markerT = 0;
     _markerAnimController!.forward();
   }
@@ -239,6 +242,24 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     return LatLng(
       from.latitude + (to.latitude - from.latitude) * t,
       from.longitude + (to.longitude - from.longitude) * t,
+    );
+  }
+
+  /// Keep the selected vehicle centered while its marker slides, instead of
+  /// waiting until it leaves the viewport and then snapping the camera.
+  void _followSelectedMarker() {
+    final id = widget.selectedDevice;
+    if (id == null ||
+        widget.showingRoute ||
+        widget.eventPositionToCenter != null) {
+      return;
+    }
+    if (!_fromPositions.containsKey(id)) return;
+    final pos = widget.positions[id];
+    if (pos == null) return;
+    _mapController.move(
+      _animatedPoint(id, pos),
+      _mapController.camera.zoom,
     );
   }
 
@@ -308,14 +329,20 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
       );
     }
 
-    // Pan to selected device if it moves outside the visible map, unless
-    // the user is looking at a past position (e.g. an opened alert).
+    // When the selected device jumps without a marker animation (e.g. zoom
+    // < 10), pan to it if it left the viewport. Animated moves are followed
+    // frame-by-frame in [_followSelectedMarker] instead of edge-snapping.
     if (widget.selectedDevice != null &&
         widget.selectedDevice == oldWidget.selectedDevice &&
         !widget.showingRoute &&
-        widget.eventPositionToCenter == null) {
+        widget.eventPositionToCenter == null &&
+        !_fromPositions.containsKey(widget.selectedDevice)) {
       final pos = widget.positions[widget.selectedDevice!];
-      if (pos != null) {
+      final oldPos = oldWidget.positions[widget.selectedDevice!];
+      if (pos != null &&
+          (oldPos == null ||
+              oldPos.latitude != pos.latitude ||
+              oldPos.longitude != pos.longitude)) {
         final deviceLatLng = LatLng(pos.latitude, pos.longitude);
         final bounds = _mapController.camera.visibleBounds;
         if (!bounds.contains(deviceLatLng)) {
