@@ -82,6 +82,8 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
   AnimationController? _markerAnimController;
   final Map<int, LatLng> _fromPositions = {};
   final Map<int, LatLng> _lastKnownPositions = {};
+  /// Last origin→destination bearing per device; used when GPS course is 0.
+  final Map<int, double> _lastMovementCourses = {};
   double _markerT = 1.0;
   bool _showCurrentLocation = false;
   bool _locatingCurrentLocation = false;
@@ -202,6 +204,12 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
         _lastKnownPositions[e.key] = newLL;
         continue;
       }
+      _lastMovementCourses[e.key] = calculateBearing(
+        oldLL.latitude,
+        oldLL.longitude,
+        newLL.latitude,
+        newLL.longitude,
+      );
       _lastKnownPositions[e.key] = newLL;
       if (animate && bounds!.contains(newLL)) {
         _fromPositions[e.key] = oldLL;
@@ -242,15 +250,27 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     );
   }
 
-  /// Heading used while the marker slides: face along the animation path
-  /// (origin → destination) instead of snapping to the target GPS course.
+  /// Heading for the marker: animation path while sliding, else last movement
+  /// bearing while moving (GPS course is often 0 on devices that omit it).
   double _animatedCourse(int id, Position pos) {
+    double? animationBearing;
     final from = _fromPositions[id];
-    if (from == null || _markerT >= 1.0) return pos.course;
-    final toLat = pos.latitude;
-    final toLon = pos.longitude;
-    if (from.latitude == toLat && from.longitude == toLon) return pos.course;
-    return calculateBearing(from.latitude, from.longitude, toLat, toLon);
+    if (from != null && _markerT < 1.0) {
+      if (from.latitude != pos.latitude || from.longitude != pos.longitude) {
+        animationBearing = calculateBearing(
+          from.latitude,
+          from.longitude,
+          pos.latitude,
+          pos.longitude,
+        );
+      }
+    }
+    return resolveMarkerCourse(
+      gpsCourse: pos.course,
+      speed: pos.speed,
+      animationBearing: animationBearing,
+      lastMovementBearing: _lastMovementCourses[id],
+    );
   }
 
   @override
@@ -1042,6 +1062,9 @@ class _AnimatedDeviceMarker extends StatelessWidget {
               builder: (context, angle, child) =>
                   Transform.rotate(angle: angle, child: child),
               child: _SvgIcon(
+                key: ValueKey(
+                  '${icon.shape}_${icon.angle}_${icon.cabHex}',
+                ),
                 icon: icon,
                 statusColor: statusColor,
                 fallbackIcon: fallbackIcon,
@@ -1085,6 +1108,7 @@ class _SvgIcon extends StatefulWidget {
   final IconData fallbackIcon;
 
   const _SvgIcon({
+    super.key,
     required this.icon,
     required this.statusColor,
     this.fallbackIcon = Icons.navigation,
