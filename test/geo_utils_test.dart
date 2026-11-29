@@ -19,4 +19,18 @@ void main() {
       expect(calculateBearing(0, 1, 0, 0), closeTo(270, 0.01));
     });
   });
+
+  group('resolveMarkerCourse', () {
+    test('prefers animation bearing while sliding', () {
+      expect(
+        resolveMarkerCourse(gpsCourse: 0, animationBearing: 180),
+        180,
+      );
+    });
+
+    test('uses GPS course when animation ends, even if 0', () {
+      expect(resolveMarkerCourse(gpsCourse: 0), 0);
+      expect(resolveMarkerCourse(gpsCourse: 90), 90);
+    });
+  });
 }
