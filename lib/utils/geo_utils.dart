@@ -20,18 +20,13 @@ double calculateBearing(double lat1, double lon1, double lat2, double lon2) {
 
 /// Course (degrees) for a vehicle map marker.
 ///
-/// Prefers [animationBearing] while the marker is sliding, then the last
-/// movement bearing while [speed] > 0 — many devices report GPS course as 0 —
-/// and falls back to [gpsCourse].
+/// While the marker is sliding, face along [animationBearing] (origin →
+/// destination). When the animation ends, use [gpsCourse].
 double resolveMarkerCourse({
   required double gpsCourse,
-  required double speed,
   double? animationBearing,
-  double? lastMovementBearing,
 }) {
-  if (animationBearing != null) return animationBearing;
-  if (speed > 0 && lastMovementBearing != null) return lastMovementBearing;
-  return gpsCourse;
+  return animationBearing ?? gpsCourse;
 }
 
 /// Calculates distance between two GPS coordinates using Haversine formula

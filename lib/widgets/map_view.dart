@@ -82,8 +82,6 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
   AnimationController? _markerAnimController;
   final Map<int, LatLng> _fromPositions = {};
   final Map<int, LatLng> _lastKnownPositions = {};
-  /// Last origin→destination bearing per device; used when GPS course is 0.
-  final Map<int, double> _lastMovementCourses = {};
   double _markerT = 1.0;
   bool _showCurrentLocation = false;
   bool _locatingCurrentLocation = false;
@@ -204,12 +202,6 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
         _lastKnownPositions[e.key] = newLL;
         continue;
       }
-      _lastMovementCourses[e.key] = calculateBearing(
-        oldLL.latitude,
-        oldLL.longitude,
-        newLL.latitude,
-        newLL.longitude,
-      );
       _lastKnownPositions[e.key] = newLL;
       if (animate && bounds!.contains(newLL)) {
         _fromPositions[e.key] = oldLL;
@@ -250,8 +242,8 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     );
   }
 
-  /// Heading for the marker: animation path while sliding, else last movement
-  /// bearing while moving (GPS course is often 0 on devices that omit it).
+  /// Heading while sliding: face along the animation path. When the animation
+  /// ends, use the GPS course.
   double _animatedCourse(int id, Position pos) {
     double? animationBearing;
     final from = _fromPositions[id];
@@ -267,9 +259,7 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     }
     return resolveMarkerCourse(
       gpsCourse: pos.course,
-      speed: pos.speed,
       animationBearing: animationBearing,
-      lastMovementBearing: _lastMovementCourses[id],
     );
   }
 
