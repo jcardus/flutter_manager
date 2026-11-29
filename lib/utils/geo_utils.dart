@@ -6,6 +6,29 @@ double toRadians(double degrees) {
   return degrees * math.pi / 180;
 }
 
+/// Initial bearing in degrees [0, 360) from (lat1, lon1) toward (lat2, lon2).
+double calculateBearing(double lat1, double lon1, double lat2, double lon2) {
+  final lat1Rad = toRadians(lat1);
+  final lat2Rad = toRadians(lat2);
+  final dLon = toRadians(lon2 - lon1);
+
+  final y = math.sin(dLon) * math.cos(lat2Rad);
+  final x = math.cos(lat1Rad) * math.sin(lat2Rad) -
+      math.sin(lat1Rad) * math.cos(lat2Rad) * math.cos(dLon);
+  return (math.atan2(y, x) * 180 / math.pi + 360) % 360;
+}
+
+/// Course (degrees) for a vehicle map marker.
+///
+/// While the marker is sliding, face along [animationBearing] (origin →
+/// destination). When the animation ends, use [gpsCourse].
+double resolveMarkerCourse({
+  required double gpsCourse,
+  double? animationBearing,
+}) {
+  return animationBearing ?? gpsCourse;
+}
+
 /// Calculates distance between two GPS coordinates using Haversine formula
 /// Returns distance in kilometers
 double calculateDistance(double lat1, double lon1, double lat2, double lon2) {

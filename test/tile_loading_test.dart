@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -27,6 +28,18 @@ class _FailingImage extends ImageProvider<_FailingImage> {
 }
 
 void main() {
+  test('provider uses getImage when cancel loading is disabled', () {
+    final provider = TileLoading.provider();
+    expect(provider.supportsCancelLoading, isFalse);
+    expect(
+      () => provider.getImage(
+        const TileCoordinates(0, 0, 0),
+        TileLayer(urlTemplate: 'https://example.com/{z}/{x}/{y}.png'),
+      ),
+      returnsNormally,
+    );
+  });
+
   test('retries throttling, server errors and dropped connections', () {
     expect(TileLoading.isRetryableStatus(429), isTrue);
     expect(TileLoading.isRetryableStatus(503), isTrue);
@@ -35,6 +48,38 @@ void main() {
     expect(TileLoading.isRetryableError(http.ClientException('reset')), isTrue);
     expect(
       TileLoading.isRetryableError(http.RequestAbortedException()),
+      isFalse,
+    );
+  });
+
+  test('retries Dio timeouts and 429, but not cancellations', () {
+    final request = RequestOptions(path: '/tile');
+    expect(
+      TileLoading.isRetryableDioError(
+        DioException(
+          requestOptions: request,
+          type: DioExceptionType.connectionTimeout,
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      TileLoading.isRetryableDioError(
+        DioException(
+          requestOptions: request,
+          type: DioExceptionType.badResponse,
+          response: Response(requestOptions: request, statusCode: 429),
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      TileLoading.isRetryableDioError(
+        DioException(
+          requestOptions: request,
+          type: DioExceptionType.cancel,
+        ),
+      ),
       isFalse,
     );
   });

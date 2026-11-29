@@ -27,20 +27,28 @@ class DevicesListView extends StatefulWidget {
 class _DevicesListViewState extends State<DevicesListView> {
   String _searchQuery = '';
   String _searchStatusQuery = '';
+  bool _movingOnly = false;
+
+  bool _isMoving(Device device) =>
+      (widget.positions[device.id]?.speed ?? 0) > 0;
 
   @override
   Widget build(BuildContext context) {
     final devicesList = widget.devices.values.toList()
       ..sort((a, b) => a.name.compareTo(b.name));
 
-    // Filter devices based on search query
-    final filteredDevices = _searchQuery.isEmpty && _searchStatusQuery.isEmpty
-        ? devicesList
-        : devicesList
-            .where((device) =>
-                (_searchQuery.isEmpty || device.name.toLowerCase().contains(_searchQuery.toLowerCase())) &&
-                (_searchStatusQuery.isEmpty || device.status?.toLowerCase() == _searchStatusQuery))
-            .toList();
+    final filteredDevices = devicesList.where((device) {
+      if (_searchQuery.isNotEmpty &&
+          !device.name.toLowerCase().contains(_searchQuery.toLowerCase())) {
+        return false;
+      }
+      if (_searchStatusQuery.isNotEmpty &&
+          device.status?.toLowerCase() != _searchStatusQuery.toLowerCase()) {
+        return false;
+      }
+      if (_movingOnly && !_isMoving(device)) return false;
+      return true;
+    }).toList();
 
     // Calculate stats
     final totalDevices = devicesList.length;
@@ -53,6 +61,7 @@ class _DevicesListViewState extends State<DevicesListView> {
     final unknownDevices = devicesList
         .where((d) => d.status?.toLowerCase() == 'unknown')
         .length;
+    final movingDevices = devicesList.where(_isMoving).length;
 
     if (devicesList.isEmpty) {
       final l10n = AppLocalizations.of(context)!;
@@ -163,7 +172,7 @@ class _DevicesListViewState extends State<DevicesListView> {
                     child: InkWell(
                       onTap: () {
                         setState(() {
-                          _searchStatusQuery = 'Unknown';
+                          _searchStatusQuery = 'unknown';
                         });
                       },
                       child:
@@ -171,10 +180,25 @@ class _DevicesListViewState extends State<DevicesListView> {
                         icon: Icons.blur_circular,
                         label: l10n.unknown,
                         value: unknownDevices.toString(),
-                        color: _searchStatusQuery == 'Unknown' || _searchStatusQuery.isEmpty ? Theme.of(context).colorScheme.outline
+                        color: _searchStatusQuery == 'unknown' || _searchStatusQuery.isEmpty ? Theme.of(context).colorScheme.outline
                             : Theme.of(context).colorScheme.outline.withAlpha(75),
                       )
                     )
+                  ),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () {
+                        setState(() => _movingOnly = !_movingOnly);
+                      },
+                      child: _StatCard(
+                        icon: Icons.speed,
+                        label: l10n.stateMoving,
+                        value: movingDevices.toString(),
+                        color: _movingOnly
+                            ? Theme.of(context).colorScheme.secondary
+                            : Theme.of(context).colorScheme.secondary.withAlpha(75),
+                      ),
+                    ),
                   ),
                 ],
               ),
