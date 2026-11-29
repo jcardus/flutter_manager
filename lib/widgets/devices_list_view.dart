@@ -185,6 +185,21 @@ class _DevicesListViewState extends State<DevicesListView> {
                       )
                     )
                   ),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () {
+                        setState(() => _movingOnly = !_movingOnly);
+                      },
+                      child: _StatCard(
+                        icon: Icons.speed,
+                        label: l10n.stateMoving,
+                        value: movingDevices.toString(),
+                        color: _movingOnly
+                            ? Theme.of(context).colorScheme.secondary
+                            : Theme.of(context).colorScheme.secondary.withAlpha(75),
+                      ),
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 12),
@@ -218,24 +233,6 @@ class _DevicesListViewState extends State<DevicesListView> {
                     horizontal: 16,
                     vertical: 12,
                   ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilterChip(
-                  avatar: Icon(
-                    Icons.speed,
-                    size: 18,
-                    color: _movingOnly
-                        ? Theme.of(context).colorScheme.onSecondaryContainer
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                  label: Text('${l10n.stateMoving} ($movingDevices)'),
-                  selected: _movingOnly,
-                  onSelected: (selected) {
-                    setState(() => _movingOnly = selected);
-                  },
                 ),
               ),
             ],

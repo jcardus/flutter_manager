@@ -242,15 +242,25 @@ class _MapViewState extends State<MapView> with TickerProviderStateMixin {
     );
   }
 
-  /// Heading used while the marker slides: face along the animation path
-  /// (origin → destination) instead of snapping to the target GPS course.
+  /// Heading while sliding: face along the animation path. When the animation
+  /// ends, use the GPS course.
   double _animatedCourse(int id, Position pos) {
+    double? animationBearing;
     final from = _fromPositions[id];
-    if (from == null || _markerT >= 1.0) return pos.course;
-    final toLat = pos.latitude;
-    final toLon = pos.longitude;
-    if (from.latitude == toLat && from.longitude == toLon) return pos.course;
-    return calculateBearing(from.latitude, from.longitude, toLat, toLon);
+    if (from != null && _markerT < 1.0) {
+      if (from.latitude != pos.latitude || from.longitude != pos.longitude) {
+        animationBearing = calculateBearing(
+          from.latitude,
+          from.longitude,
+          pos.latitude,
+          pos.longitude,
+        );
+      }
+    }
+    return resolveMarkerCourse(
+      gpsCourse: pos.course,
+      animationBearing: animationBearing,
+    );
   }
 
   @override
@@ -1042,6 +1052,9 @@ class _AnimatedDeviceMarker extends StatelessWidget {
               builder: (context, angle, child) =>
                   Transform.rotate(angle: angle, child: child),
               child: _SvgIcon(
+                key: ValueKey(
+                  '${icon.shape}_${icon.angle}_${icon.cabHex}',
+                ),
                 icon: icon,
                 statusColor: statusColor,
                 fallbackIcon: fallbackIcon,
@@ -1085,6 +1098,7 @@ class _SvgIcon extends StatefulWidget {
   final IconData fallbackIcon;
 
   const _SvgIcon({
+    super.key,
     required this.icon,
     required this.statusColor,
     this.fallbackIcon = Icons.navigation,

@@ -28,6 +28,18 @@ class _FailingImage extends ImageProvider<_FailingImage> {
 }
 
 void main() {
+  test('provider uses getImage when cancel loading is disabled', () {
+    final provider = TileLoading.provider();
+    expect(provider.supportsCancelLoading, isFalse);
+    expect(
+      () => provider.getImage(
+        const TileCoordinates(0, 0, 0),
+        TileLayer(urlTemplate: 'https://example.com/{z}/{x}/{y}.png'),
+      ),
+      returnsNormally,
+    );
+  });
+
   test('retries throttling, server errors and dropped connections', () {
     expect(TileLoading.isRetryableStatus(429), isTrue);
     expect(TileLoading.isRetryableStatus(503), isTrue);
