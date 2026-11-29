@@ -1,13 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:manager/l10n/app_localizations.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+
 import '../models/notification_rule.dart';
 import '../services/auth_service.dart';
 import '../services/notification_service.dart';
 import '../services/notifications_controller.dart';
+import '../services/socket_service.dart';
 import '../utils/event_display.dart';
 
 class ProfileView extends StatefulWidget {
@@ -33,6 +37,13 @@ class ProfileView extends StatefulWidget {
 class _ProfileViewState extends State<ProfileView> {
   final _controller = NotificationsController.instance;
   bool _showAllNotifications = false;
+  Timer? _wsStatusTick;
+
+  bool get _wsStale {
+    if (!widget.wsConnected || widget.wsLastMessage == null) return false;
+    return DateTime.now().difference(widget.wsLastMessage!) >=
+        SocketService.staleAfter;
+  }
 
   @override
   void initState() {
@@ -40,6 +51,16 @@ class _ProfileViewState extends State<ProfileView> {
     if (!_controller.rulesLoaded) {
       _controller.loadRules().ignore();
     }
+    // Refresh Connected/Stale label while the card is visible.
+    _wsStatusTick = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && widget.wsConnected) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _wsStatusTick?.cancel();
+    super.dispose();
   }
 
   @override
@@ -154,19 +175,31 @@ class _ProfileViewState extends State<ProfileView> {
                         Row(
                           children: [
                             Icon(
-                              widget.wsConnected ? Icons.wifi : Icons.wifi_off,
+                              !widget.wsConnected
+                                  ? Icons.wifi_off
+                                  : _wsStale
+                                      ? Icons.wifi_find
+                                      : Icons.wifi,
                               size: 20,
-                              color: widget.wsConnected
-                                  ? Theme.of(context).colorScheme.tertiary
-                                  : Theme.of(context).colorScheme.error,
+                              color: !widget.wsConnected
+                                  ? Theme.of(context).colorScheme.error
+                                  : _wsStale
+                                      ? Colors.orange
+                                      : Theme.of(context).colorScheme.tertiary,
                             ),
                             const SizedBox(width: 8),
                             Text(
-                              widget.wsConnected ? 'Connected' : 'Disconnected',
+                              !widget.wsConnected
+                                  ? 'Disconnected'
+                                  : _wsStale
+                                      ? 'Connected (no data)'
+                                      : 'Connected',
                               style: TextStyle(
-                                color: widget.wsConnected
-                                    ? Theme.of(context).colorScheme.tertiary
-                                    : Theme.of(context).colorScheme.error,
+                                color: !widget.wsConnected
+                                    ? Theme.of(context).colorScheme.error
+                                    : _wsStale
+                                        ? Colors.orange
+                                        : Theme.of(context).colorScheme.tertiary,
                                 fontWeight: FontWeight.w500,
                               ),
                             ),
@@ -177,7 +210,9 @@ class _ProfileViewState extends State<ProfileView> {
                           Text(
                             'Last message: ${_formatTime(widget.wsLastMessage!)}',
                             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              color: _wsStale
+                                  ? Colors.orange
+                                  : Theme.of(context).colorScheme.onSurfaceVariant,
                             ),
                           ),
                         ],
