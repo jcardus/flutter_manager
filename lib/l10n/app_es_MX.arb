@@ -8,6 +8,7 @@
   "required": "Obligatorio",
   "login": "Entrar",
   "loginFailed": "Error al iniciar sesión",
+  "forgotPassword": "¿Olvidó su contraseña?",
   "noDevicesFound": "No se encontraron dispositivos",
   "waitingForData": "Esperando datos...",
   "total": "Total",
