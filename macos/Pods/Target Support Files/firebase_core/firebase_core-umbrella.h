@@ -11,10 +11,9 @@
 #endif
 
 #import "dummy.h"
-#import "FLTFirebaseCorePlugin.h"
+#import "firebase_core.h"
 #import "FLTFirebasePlugin.h"
 #import "FLTFirebasePluginRegistry.h"
-#import "messages.g.h"
 
 FOUNDATION_EXPORT double firebase_coreVersionNumber;
 FOUNDATION_EXPORT const unsigned char firebase_coreVersionString[];

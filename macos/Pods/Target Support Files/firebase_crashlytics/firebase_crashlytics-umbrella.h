@@ -10,9 +10,9 @@
 #endif
 #endif
 
+#import "CrashlyticsPlatformHelpers.h"
 #import "Crashlytics_Platform.h"
 #import "ExceptionModel_Platform.h"
-#import "FLTFirebaseCrashlyticsPlugin.h"
 
 FOUNDATION_EXPORT double firebase_crashlyticsVersionNumber;
 FOUNDATION_EXPORT const unsigned char firebase_crashlyticsVersionString[];
