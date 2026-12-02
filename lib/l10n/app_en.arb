@@ -36,6 +36,11 @@
     "description": "Login error message"
   },
 
+  "forgotPassword": "Forgot password?",
+  "@forgotPassword": {
+    "description": "Link to recover a forgotten password"
+  },
+
   "noDevicesFound": "No devices found",
   "@noDevicesFound": {
     "description": "Empty state title when no devices"

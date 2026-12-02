@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:manager/l10n/app_localizations.dart';
 import '../services/auth_service.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:url_launcher/url_launcher.dart';
+import '../utils/constants.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -72,6 +74,11 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
+  Future<void> _recoverPassword() async {
+    final resetUri = Uri.parse('$traccarBaseUrl/reset-password');
+    await launchUrl(resetUri, mode: LaunchMode.externalApplication);
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
@@ -133,6 +140,13 @@ class _LoginPageState extends State<LoginPage> {
                         decoration: InputDecoration(labelText: l10n.password),
                         obscureText: true,
                         validator: (v) => (v == null || v.isEmpty) ? l10n.required : null,
+                      ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: _loading ? null : _recoverPassword,
+                          child: Text(l10n.forgotPassword),
+                        ),
                       ),
                       const SizedBox(height: 20),
                       SizedBox(
