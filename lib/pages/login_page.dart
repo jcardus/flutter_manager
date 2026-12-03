@@ -75,8 +75,14 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _recoverPassword() async {
-    final resetUri = Uri.parse('$traccarBaseUrl/reset-password');
-    await launchUrl(resetUri, mode: LaunchMode.externalApplication);
+    // Web UI lives on the host root; traccarBaseUrl is often .../traccar for the API.
+    final resetUri = Uri.parse(traccarBaseUrl).replace(
+      path: '/reset-password',
+      query: '',
+    );
+    if (await canLaunchUrl(resetUri)) {
+      await launchUrl(resetUri, mode: LaunchMode.externalApplication);
+    }
   }
 
   @override
